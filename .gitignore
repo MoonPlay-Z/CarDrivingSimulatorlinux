@@ -28,7 +28,9 @@ game/ECDS/
 !game/Assets/Editor/
 !game/Assets/Editor/**
 game/Assets/Scripts/
-game/Assets/Resources/
+!game/Assets/Resources/
+game/Assets/Resources/*
+!game/Assets/Resources/*.shader
 game/Assets/StreamingAssets/
 game/Assets/**/*.prefab
 game/Assets/**/*.mat
@@ -48,3 +50,10 @@ __pycache__/
 
 # Licencia manual (ya no se usa)
 Unity_v*.alf
+
+# Local/sensitive (no subir)
+3daistudio-recovery-codes.txt
+ciudadortogonal.26.rar
+texturas nuevas/
+.vscode/
+-

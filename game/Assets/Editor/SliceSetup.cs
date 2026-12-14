@@ -39,6 +39,7 @@ namespace ECDS.EditorTools
             PlayerSettings.usePlayerLog = true;
             PlayerSettings.SetScriptingBackend(BuildTargetGroup.Standalone, ScriptingImplementation.Mono2x);
             PlayerSettings.SetApiCompatibilityLevel(BuildTargetGroup.Standalone, ApiCompatibilityLevel.NET_Standard);
+            PlayerSettings.SetPropertyInt("activeInputHandler", 0, BuildTargetGroup.Standalone);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneLinux64,
                 new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLCore });
             PlayerSettings.gpuSkinning = true;
@@ -64,9 +65,70 @@ namespace ECDS.EditorTools
             BuildLinux();
         }
 
+        static void CopyLocalParkGrassPbr()
+        {
+            string repoRoot = Path.GetFullPath(Path.Combine(Application.dataPath, "../../../../"));
+            string sourceDir = Path.Combine(repoRoot, "texturas nuevas", "texturas_cesped_PBR_unity");
+            if (!Directory.Exists(sourceDir))
+            {
+                Debug.LogWarning("[ECDS] No se encontró el pack PBR de césped; se conserva la textura de respaldo.");
+                return;
+            }
+
+            string targetDir = Path.Combine(Application.streamingAssetsPath, "Textures");
+            Directory.CreateDirectory(targetDir);
+            string[] maps =
+            {
+                "01_Cesped_Parque_Cortado_2K_Albedo.png",
+                "01_Cesped_Parque_Cortado_2K_Normal.png",
+                "01_Cesped_Parque_Cortado_2K_Roughness.png"
+            };
+            int copied = 0;
+            foreach (string map in maps)
+            {
+                string source = Path.Combine(sourceDir, map);
+                if (!File.Exists(source))
+                {
+                    Debug.LogWarning("[ECDS] Falta el mapa PBR de césped: " + source);
+                    continue;
+                }
+
+                File.Copy(source, Path.Combine(targetDir, map), true);
+                copied++;
+            }
+
+            if (copied > 0)
+            {
+                Debug.Log("[ECDS] Mapas PBR locales de césped copiados: " + copied + "/" + maps.Length);
+            }
+        }
+
+        static void CopyLocalCityLaneAtlas()
+        {
+            string repoRoot = Path.GetFullPath(Path.Combine(Application.dataPath, "../../../../"));
+            string source = Path.Combine(repoRoot, "texturas nuevas", "texturas_calles_europa_unity",
+                                         "03_carril_bus_ciclovia.png");
+            if (!File.Exists(source))
+            {
+                Debug.LogWarning("[ECDS] No se encontró el atlas local de carril bus/ciclovía; " +
+                                 "se usarán colores de respaldo.");
+                return;
+            }
+
+            string targetDir = Path.Combine(Application.streamingAssetsPath, "Textures");
+            Directory.CreateDirectory(targetDir);
+            File.Copy(source, Path.Combine(targetDir, "ECDS_CityLaneAtlas.png"), true);
+            Debug.Log("[ECDS] Atlas local de carriles copiado.");
+        }
+
         public static void BuildLinux()
         {
-            string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../../build"));
+            CopyLocalParkGrassPbr();
+            CopyLocalCityLaneAtlas();
+            string configuredDir = System.Environment.GetEnvironmentVariable("ECDS_BUILD_DIR");
+            string outDir = string.IsNullOrEmpty(configuredDir)
+                ? Path.GetFullPath(Path.Combine(Application.dataPath, "../../build"))
+                : Path.GetFullPath(configuredDir);
             Directory.CreateDirectory(outDir);
             string exe = Path.Combine(outDir, "ECDS.x86_64");
 

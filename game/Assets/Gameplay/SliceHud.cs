@@ -6,6 +6,7 @@ namespace ECDS
     public class SliceHud : MonoBehaviour
     {
         ArcadeCarController car;
+        FollowCamera followCamera;
         float fpsAccum;
         int fpsFrames;
         float fps;
@@ -15,6 +16,7 @@ namespace ECDS
         void Update()
         {
             if (car == null) car = Object.FindFirstObjectByType<ArcadeCarController>();
+            if (followCamera == null) followCamera = Object.FindFirstObjectByType<FollowCamera>();
             fpsAccum += Time.unscaledDeltaTime;
             fpsFrames++;
             if (Time.unscaledTime >= nextSample)
@@ -40,7 +42,12 @@ namespace ECDS
             GUI.Label(new Rect(30, Screen.height - 110, 320, 60), Mathf.RoundToInt(kmh) + " km/h", big);
             GUI.Label(new Rect(30, Screen.height - 62, 500, 30), "FPS " + Mathf.RoundToInt(fps) +
                       "   fps fijo " + Mathf.RoundToInt(1f / Time.fixedDeltaTime), small);
-            GUI.Label(new Rect(30, 20, 700, 30), "W/S acelerar/frenar · A/D girar · Espacio freno · R reset", small);
+            GUI.Label(new Rect(30, 20, Screen.width - 60, 30),
+                      "W/S o stick: acelerar/reversa · A/D: girar · Espacio: freno · Shift: mano · C/LB: cámara · P: piloto · R: reset",
+                      small);
+            if (followCamera != null)
+                GUI.Label(new Rect(Screen.width - 230, Screen.height - 62, 200, 30),
+                          "Cámara: " + followCamera.ModeLabel, small);
         }
     }
 }

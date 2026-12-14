@@ -64,6 +64,39 @@ en JSON**.
 aditivo, instancia el coche `car_043` y coloca cámara y HUD. La lógica de conducción está
 escrita desde cero (`ArcadeCarController`), porque `EVP.VehicleController` no es recuperable.
 
+### Sistema visual (shaders GLES3 + static batching)
+
+Los bundles están **cocos para static batching**, así que 1.355 renderers conservan el
+shader GLES3 aunque se sustituye su material (de ahí el magenta al acercarse).
+La solución que funciona es la **capa de reemplazo de cámara**:
+
+- `Assets/Resources/ECDSWorldReplacement.shader` — un único subshader que lee
+  `_MainTex` y `_Color` del material original (las PNG ya están asignadas) y
+  soporta recorte (`clip` para hojas/vallas) y mezcla de alfa (cristales,
+  planos de sombra) según el alfa del material.
+- `Assets/Resources/ECDSCutout.shader` y `ECDSSky.shader` — cutout propio para
+  vegetación y cielo procedural (los domos de cielo de los bundles no compilan).
+- `MaterialFixer` oculta, también en los batches: planos `fade` de los LODGroup,
+  domos de cielo, masillas de apoyo del coche (`ShadowForm`, casco de colisión,
+  flares) y aplica tintes (cristales oscuros, terreno del parque en verde).
+
+### Colisiones
+
+- `WorldColliders.Ensure()` añade `MeshCollider` a las mallas grandes de la escena
+  (calzada, pisos, edificios, muros) que no tengan colisión: sin esto el coche
+  pasaba por encima de la calzada y caía del mundo.
+- `CarSetup` garantiza `Rigidbody` + `BoxCollider` al coche y lo aleja del
+  spawn para no empezar dentro de una estructura.
+- Si el coche cae del mundo, reaparece en el `StartPoint` (`Respawn`/`ResetCar`).
+
+### Controles
+
+- Teclas WASD + flechas, Space (freno), R (reset). Sin input el coche queda
+  frenado (no rueda solo) y, prácticamente parado, se congela.
+- `-drive` prueba de conducción automática (se apaga con cualquier tecla).
+- `-noinput` ignora el teclado (para capturas estáticas).
+- `-car car_023` fuerza el coche inicial.
+
 ---
 
 ## Hallazgos técnicos
