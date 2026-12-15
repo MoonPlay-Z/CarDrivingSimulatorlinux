@@ -72,6 +72,9 @@ namespace ECDS
         public bool autopilot;
         float autopilotTime;
         public bool lockInput;
+        float shieldUprightTime;
+        // Escala del motor (1 = normal). VehicleHealth lo reduce al quedar dañado o destruido.
+        [HideInInspector] public float speedFactor = 1f;
 
         public float SpeedKmh { get { return lastSpeedKmh; } }
 
@@ -105,8 +108,15 @@ namespace ECDS
 
                     visual = Instantiate(wheelPrefab, transform, false).transform;
                     visual.gameObject.name = "WheelVisual_" + wheel.name;
-                    visual.localScale *= Mathf.Clamp(wheel.radius / prefabRadius, 0.6f, 1.4f);
+                    visual.localScale *= Mathf.Clamp(wheel.radius / prefabRadius, 0.25f, 2.5f);
                     visual.SetPositionAndRotation(position, rotation);
+                }
+                else
+                {
+                    float visualRadius = MeasureWheelVisualRadius(visual);
+                    if (visualRadius > Mathf.Epsilon)
+                        visual.localScale *= Mathf.Clamp(wheel.radius / visualRadius, 0.25f, 2.5f);
+                    visual.position = position;
                 }
 
                 wheelVisuals.Add(new WheelVisualBinding
@@ -194,6 +204,28 @@ namespace ECDS
             return radius;
         }
 
+        static float MeasureWheelVisualRadius(Transform wheelRoot)
+        {
+            float radius = 0f;
+            foreach (var renderer in wheelRoot.GetComponentsInChildren<Renderer>(true))
+            {
+                if (renderer == null) continue;
+                Bounds bounds = renderer.localBounds;
+                for (int x = 0; x < 2; x++)
+                for (int y = 0; y < 2; y++)
+                for (int z = 0; z < 2; z++)
+                {
+                    Vector3 corner = new Vector3(
+                        x == 0 ? bounds.min.x : bounds.max.x,
+                        y == 0 ? bounds.min.y : bounds.max.y,
+                        z == 0 ? bounds.min.z : bounds.max.z);
+                    Vector3 point = wheelRoot.InverseTransformPoint(renderer.transform.TransformPoint(corner));
+                    radius = Mathf.Max(radius, Mathf.Max(Mathf.Abs(point.y), Mathf.Abs(point.z)));
+                }
+            }
+            return radius;
+        }
+
         static float MeasureRadialBounds(Bounds bounds, Matrix4x4 localToRoot)
         {
             float radius = 0f;
@@ -215,8 +247,8 @@ namespace ECDS
         {
             rb = GetComponent<Rigidbody>();
             rb.mass = Mathf.Max(rb.mass, 1400f);
-            rb.drag = 0.2f;
-            rb.angularDrag = 0.4f;
+            rb.linearDamping = 0.2f;
+            rb.angularDamping = 0.4f;
             rb.interpolation = RigidbodyInterpolation.Interpolate;
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             rb.centerOfMass = new Vector3(0f, -0.45f, 0.1f);
@@ -236,22 +268,32 @@ namespace ECDS
             if (found.Count < 4)
             {
                 // Sin WheelCollider utilizables: se generan a partir de los bounds del modelo.
-                Bounds b = new Bounds(transform.position, Vector3.zero);
+                Bounds b = new Bounds(Vector3.zero, Vector3.zero);
                 bool has = false;
                 foreach (var r in GetComponentsInChildren<Renderer>(true))
                 {
                     string rn = r.gameObject.name.ToLower();
                     if (rn.Contains("shadow") || rn.Contains("projector")) continue;
                     if (r.GetComponent<Projector>() != null) continue;
-                    if (!has) { b = r.bounds; has = true; }
-                    else b.Encapsulate(r.bounds);
+                    Bounds source = r.localBounds;
+                    for (int corner = 0; corner < 8; corner++)
+                    {
+                        Vector3 localCorner = new Vector3(
+                            (corner & 1) == 0 ? source.min.x : source.max.x,
+                            (corner & 2) == 0 ? source.min.y : source.max.y,
+                            (corner & 4) == 0 ? source.min.z : source.max.z);
+                        Vector3 point = transform.InverseTransformPoint(
+                            r.transform.TransformPoint(localCorner));
+                        if (!has) { b = new Bounds(point, Vector3.zero); has = true; }
+                        else b.Encapsulate(point);
+                    }
                 }
-                if (!has) b = new Bounds(transform.position, new Vector3(1.8f, 1.3f, 4.4f));
+                if (!has) b = new Bounds(Vector3.zero, new Vector3(1.8f, 1.3f, 4.4f));
 
                 float halfW = Mathf.Max(0.75f, b.extents.x * 0.85f);
                 float halfL = Mathf.Max(1.3f, b.extents.z * 0.72f);
                 float radius = Mathf.Clamp(b.size.y * 0.22f, 0.28f, 0.42f);
-                float y = b.min.y + radius + 0.05f - transform.position.y;
+                float y = b.min.y + radius + 0.05f;
 
                 found.Clear();
                 float[] xs = { -halfW, halfW };
@@ -330,7 +372,7 @@ namespace ECDS
             brakeInput = Input.GetKey(KeyCode.Space) || Input.GetKey(KeyCode.JoystickButton1) ? 1f : 0f;
             handbrakeInput = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ||
                              Input.GetKey(KeyCode.JoystickButton0) ? 1f : 0f;
-            if (Input.GetKeyDown(KeyCode.R) || Input.GetKeyDown(KeyCode.JoystickButton7)) ResetCar();
+            if (Input.GetKeyDown(KeyCode.Backspace) || Input.GetKeyDown(KeyCode.JoystickButton7)) ResetCar();
             if (!lockInput && Input.GetKeyDown(KeyCode.P))
             {
                 autopilot = !autopilot;
@@ -420,7 +462,7 @@ namespace ECDS
                 return;
             }
 
-            float speed = Vector3.Dot(rb.velocity, transform.forward);
+            float speed = Vector3.Dot(rb.linearVelocity, transform.forward);
             lastSpeedKmh = Mathf.Abs(speed) * 3.6f;
 
             // --- CÁLCULO DE RPM ---
@@ -434,7 +476,7 @@ namespace ECDS
             // Para UHD 630: approx 1.2 kg/m³ rho, Cd*A ~ 0.7 m²
             float airDensity = 1.2f;
             float dragCoeffArea = 0.7f;
-            Vector3 velocity = rb.velocity;
+            Vector3 velocity = rb.linearVelocity;
             if (velocity.sqrMagnitude > 0.01f)
             {
                 float dragForce = 0.5f * airDensity * dragCoeffArea * velocity.sqrMagnitude;
@@ -484,6 +526,12 @@ namespace ECDS
 
                 if (holding) brake = Mathf.Max(brake, brakeTorque);
 
+                // Vehículo dañado/destruido: el motor pierde fuerza y frena.
+                motor *= Mathf.Clamp01(speedFactor);
+                if (speedFactor < 0.999f)
+                    brake = Mathf.Max(brake, brakeTorque * (1f - Mathf.Clamp01(speedFactor)) *
+                                             Mathf.Clamp01(Mathf.Abs(speed) / 2f));
+
                 // Aplicar motor y freno al WheelCollider
                 w.motorTorque = motor;
                 w.brakeTorque = brake;
@@ -515,12 +563,39 @@ namespace ECDS
             // Anti-roll: evita que el coche vuelque en curvas fuertes.
             Vector3 localAng = transform.InverseTransformDirection(rb.angularVelocity);
             localAng.z *= 0.85f;
+            if (shieldUprightTime > 0f)
+            {
+                shieldUprightTime = Mathf.Max(0f, shieldUprightTime - Time.fixedDeltaTime);
+                Vector3 flatForward = Vector3.ProjectOnPlane(transform.forward, Vector3.up);
+                if (flatForward.sqrMagnitude > 0.01f)
+                {
+                    Quaternion upright = Quaternion.LookRotation(flatForward.normalized, Vector3.up);
+                    rb.MoveRotation(Quaternion.RotateTowards(rb.rotation, upright,
+                        150f * Time.fixedDeltaTime));
+                }
+                localAng.x *= 0.35f;
+                localAng.z *= 0.25f;
+            }
             rb.angularVelocity = transform.TransformDirection(localAng);
 
             // Actualizar medidor de RPM en debug
             // Debug.Log("[ECDS] RPM: " + Mathf.RoundToInt(currentRPM) + " Vel: " + lastSpeedKmh + " Km/h");
 
             UpdateVisuals();
+        }
+
+        public void StabilizeForShield()
+        {
+            if (rb == null)
+                rb = GetComponent<Rigidbody>();
+            if (rb == null)
+                return;
+
+            shieldUprightTime = Mathf.Max(shieldUprightTime, 1.25f);
+            Vector3 localAngularVelocity = transform.InverseTransformDirection(rb.angularVelocity);
+            localAngularVelocity.x = 0f;
+            localAngularVelocity.z = 0f;
+            rb.angularVelocity = transform.TransformDirection(localAngularVelocity);
         }
 
         void UpdateVisuals()
@@ -537,7 +612,7 @@ namespace ECDS
 
         public void ResetCar()
         {
-            rb.velocity = Vector3.zero;
+            rb.linearVelocity = Vector3.zero;
             rb.angularVelocity = Vector3.zero;
             if (hasRespawn)
             {

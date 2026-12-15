@@ -10,7 +10,7 @@ namespace ECDS
     /// </summary>
     public class MainMenuUI : MonoBehaviour
     {
-        enum MenuScreen { Main, Garage, Paint, Settings }
+        enum MenuScreen { Main, Garage, Paint, Settings, Armory }
 
         MenuScreen screen = MenuScreen.Main;
         Bootstrap boot;
@@ -19,6 +19,22 @@ namespace ECDS
         int selectedIdx = -1;
         Vector2 garageScroll;
         int paintIdx;
+
+        // Armería: loadout por coche (se guarda en PlayerPrefs vía LoadoutStore).
+        CarLoadout loadout = new CarLoadout();
+        int armoryTab;
+        int armorySlot;
+        int armorySelected;
+        Vector2 armoryScroll;
+        struct ArmoryEntry
+        {
+            public int kind; // 0 arma, 1 hechizo, 2 escudo, 3 muro
+            public int index;
+            public string id;
+            public string name;
+            public string desc;
+        }
+        readonly List<ArmoryEntry> armoryEntries = new List<ArmoryEntry>();
 
         static readonly Color[] Palette =
         {
@@ -81,6 +97,7 @@ namespace ECDS
                 if (a == "-garage") screen = MenuScreen.Garage;
                 else if (a == "-paint") screen = MenuScreen.Paint;
                 else if (a == "-settings") screen = MenuScreen.Settings;
+                else if (a == "-armory") { screen = MenuScreen.Armory; ReloadLoadout(); RebuildArmoryList(); }
             }
         }
 
@@ -100,6 +117,26 @@ namespace ECDS
             boot.selectedCarPrefab = c.prefabName;
             PlayerPrefs.SetString("ecds.carId", c.id);
             PlayerPrefs.Save();
+            ReloadLoadout();
+        }
+
+        string CurrentCarId()
+        {
+            if (boot != null && !string.IsNullOrEmpty(boot.selectedCarId)) return boot.selectedCarId;
+            if (selectedIdx >= 0 && selectedIdx < cars.Count) return cars[selectedIdx].id;
+            return "car_043";
+        }
+
+        void ReloadLoadout()
+        {
+            loadout = LoadoutStore.Load(CurrentCarId());
+            armorySelected = 0;
+            if (screen == MenuScreen.Armory) RebuildArmoryList();
+        }
+
+        void SaveLoadout()
+        {
+            LoadoutStore.Save(loadout, CurrentCarId());
         }
 
         void ApplyPaint(int idx)
@@ -201,6 +238,7 @@ namespace ECDS
                 case MenuScreen.Garage: DrawGarage(w, h); break;
                 case MenuScreen.Paint: DrawPaint(w, h); break;
                 case MenuScreen.Settings: DrawSettings(w, h); break;
+                case MenuScreen.Armory: DrawArmory(w, h); break;
             }
         }
 
@@ -225,11 +263,16 @@ namespace ECDS
                 ApplyPaint(paintIdx);
                 boot.Play();
             }
-            if (GUI.Button(new Rect(bx, by + bh + 14 * k, bw, bh), "GARAJE", buttonStyle))
+            if (GUI.Button(new Rect(bx, by + (bh + 14 * k), bw, bh), "GARAJE", buttonStyle))
                 screen = MenuScreen.Garage;
-            if (GUI.Button(new Rect(bx, by + (bh + 14 * k) * 2f, bw, bh), "AJUSTES", buttonStyle))
+            if (GUI.Button(new Rect(bx, by + (bh + 14 * k) * 2f, bw, bh), "ARMERÍA", buttonStyle))
+            {
+                screen = MenuScreen.Armory;
+                RebuildArmoryList();
+            }
+            if (GUI.Button(new Rect(bx, by + (bh + 14 * k) * 3f, bw, bh), "AJUSTES", buttonStyle))
                 screen = MenuScreen.Settings;
-            if (GUI.Button(new Rect(bx, by + (bh + 14 * k) * 3f, bw, bh), "SALIR", buttonStyle))
+            if (GUI.Button(new Rect(bx, by + (bh + 14 * k) * 4f, bw, bh), "SALIR", buttonStyle))
                 Application.Quit();
 
             GUI.Label(new Rect(24, h - 34, w - 48, 24),
@@ -355,12 +398,210 @@ namespace ECDS
                 screen = MenuScreen.Garage;
         }
 
+        void RebuildArmoryList()
+        {
+            armoryEntries.Clear();
+            if (armoryTab == 0 || armoryTab == 1)
+            {
+                var list = armoryTab == 0 ? WeaponCatalog.Firearms : WeaponCatalog.Magic;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var d = list[i];
+                    armoryEntries.Add(new ArmoryEntry
+                    {
+                        kind = 0, index = i, id = d.id, name = d.displayName,
+                        desc = d.description + "  |  Daño " + Mathf.RoundToInt(d.damage) +
+                               " · Cadencia " + d.fireInterval.ToString("F2") + "s" +
+                               (d.magic ? " · Maná " + Mathf.RoundToInt(d.manaCost) : " · Cargador " + d.magazine) +
+                               " · Velocidad " + Mathf.RoundToInt(d.projectileSpeed) + " m/s"
+                    });
+                }
+                if (armoryTab == 1)
+                {
+                    for (int i = 0; i < SpellCatalog.All.Count; i++)
+                    {
+                        var d = SpellCatalog.All[i];
+                        armoryEntries.Add(new ArmoryEntry
+                        {
+                            kind = 1, index = i, id = d.id, name = d.displayName,
+                            desc = d.description + "  |  Maná " + Mathf.RoundToInt(d.manaCost) +
+                                   " · Recarga " + d.cooldown.ToString("F1") + "s"
+                        });
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < ShieldCatalog.All.Count; i++)
+                {
+                    var d = ShieldCatalog.All[i];
+                    armoryEntries.Add(new ArmoryEntry
+                    {
+                        kind = 2, index = i, id = d.id, name = d.displayName,
+                        desc = d.description + "  |  Recarga " + d.cooldown.ToString("F1") + "s"
+                    });
+                }
+                for (int i = 0; i < EarthWallCatalog.All.Count; i++)
+                {
+                    var d = EarthWallCatalog.All[i];
+                    armoryEntries.Add(new ArmoryEntry
+                    {
+                        kind = 3, index = i, id = d.variant.ToString(), name = d.displayName,
+                        desc = d.description + "  |  Vida " + Mathf.RoundToInt(d.health) +
+                               " · Duración " + d.duration.ToString("F0") + "s · Recarga " + d.cooldown.ToString("F1") + "s"
+                    });
+                }
+            }
+            if (armorySelected >= armoryEntries.Count) armorySelected = Mathf.Max(0, armoryEntries.Count - 1);
+        }
+
+        bool IsEntrySelected(ArmoryEntry e)
+        {
+            switch (e.kind)
+            {
+                case 0: return armorySlot == 0 ? loadout.weaponA == e.id : loadout.weaponB == e.id;
+                case 1: return loadout.spell == e.id;
+                case 2: return loadout.shield == e.id;
+                default: return loadout.wallVariant == e.index;
+            }
+        }
+
+        void ApplyArmoryEntry(ArmoryEntry e)
+        {
+            switch (e.kind)
+            {
+                case 0:
+                    if (armorySlot == 0) loadout.weaponA = e.id;
+                    else loadout.weaponB = e.id;
+                    break;
+                case 1: loadout.spell = e.id; break;
+                case 2: loadout.shield = e.id; break;
+                default: loadout.wallVariant = e.index; break;
+            }
+            SaveLoadout();
+            Debug.Log("[ECDS] Armería (" + CurrentCarId() + "): " + e.name + " seleccionado");
+        }
+
+        void DrawArmory(float w, float h)
+        {
+            float k = Mathf.Max(1f, h / 900f);
+            GUI.Label(new Rect(30, 18, w - 60, 50 * k), "ARMERÍA", titleStyle);
+            string carName = selectedIdx >= 0 && selectedIdx < cars.Count ? cars[selectedIdx].name : CurrentCarId();
+            GUI.Label(new Rect(0, 64 * k, w, 26 * k),
+                      "Vehículo: " + carName + "  (" + CurrentCarId() + ")  ·  el equipamiento se guarda por coche",
+                      subStyle);
+
+            // Pestañas principales.
+            string[] tabs = { "ARMAS", "MAGIA", "HABILIDADES" };
+            float tabW = 210 * k, tabH = 42 * k, tabGap = 10 * k;
+            float tabsX = (w - (tabW * 3 + tabGap * 2)) * 0.5f;
+            float tabsY = 98 * k;
+            for (int i = 0; i < 3; i++)
+            {
+                var style = i == armoryTab ? rowSelStyle : rowStyle;
+                var r = new Rect(tabsX + i * (tabW + tabGap), tabsY, tabW, tabH);
+                if (GUI.Button(r, tabs[i], style) && i != armoryTab)
+                {
+                    armoryTab = i;
+                    armorySelected = 0;
+                    armoryScroll = Vector2.zero;
+                    RebuildArmoryList();
+                }
+            }
+
+            float contentY = tabsY + tabH + 12 * k;
+            float listX = 30f, listW = w * 0.50f;
+            float detailX = listX + listW + 16f;
+            float detailW = w - detailX - 30f;
+            float contentH = h - contentY - 84 * k;
+
+            GUI.DrawTexture(new Rect(listX, contentY, listW, contentH), panelTex);
+            GUI.DrawTexture(new Rect(detailX, contentY, detailW, contentH), panelTex);
+
+            // Selector de ranura (solo pestañas de armas).
+            float innerTop = contentY + 10f;
+            if (armoryTab == 0 || armoryTab == 1)
+            {
+                string aName = WeaponCatalog.Get(loadout.weaponA) != null ? WeaponCatalog.Get(loadout.weaponA).displayName : loadout.weaponA;
+                string bName = WeaponCatalog.Get(loadout.weaponB) != null ? WeaponCatalog.Get(loadout.weaponB).displayName : loadout.weaponB;
+                float sw = (listW - 30f) * 0.5f;
+                if (GUI.Button(new Rect(listX + 10f, innerTop, sw, 34 * k),
+                               "RANURA A: " + aName, armorySlot == 0 ? rowSelStyle : rowStyle))
+                    armorySlot = 0;
+                if (GUI.Button(new Rect(listX + 20f + sw, innerTop, sw, 34 * k),
+                               "RANURA B: " + bName, armorySlot == 1 ? rowSelStyle : rowStyle))
+                    armorySlot = 1;
+                innerTop += 42 * k;
+            }
+
+            // Lista desplazable.
+            float rowH = 38 * k;
+            var view = new Rect(listX + 8f, innerTop, listW - 16f, contentY + contentH - innerTop - 8f);
+            var listContent = new Rect(0, 0, listW - 34f, Mathf.Max(1f, armoryEntries.Count * rowH));
+            armoryScroll = GUI.BeginScrollView(view, armoryScroll, listContent);
+            for (int i = 0; i < armoryEntries.Count; i++)
+            {
+                var e = armoryEntries[i];
+                bool sel = IsEntrySelected(e);
+                string prefix = e.kind == 0 ? "Arma" : (e.kind == 1 ? "Hechizo" : (e.kind == 2 ? "Escudo" : "Muro"));
+                string label = e.name + "   ·   " + prefix + (sel ? "   ✓" : "");
+                if (GUI.Button(new Rect(2f, i * rowH, listContent.width - 4f, rowH - 3f),
+                               label, i == armorySelected ? rowSelStyle : rowStyle))
+                {
+                    armorySelected = i;
+                }
+            }
+            GUI.EndScrollView();
+
+            // Detalle del elemento seleccionado.
+            float dx = detailX + 22f * k, dy = contentY + 20f * k, dw = detailW - 44f * k;
+            if (armorySelected >= 0 && armorySelected < armoryEntries.Count)
+            {
+                var e = armoryEntries[armorySelected];
+                string prefix = e.kind == 0 ? "Arma de fuego / mágica" : (e.kind == 1 ? "Hechizo" : (e.kind == 2 ? "Escudo" : "Muro elemental"));
+                GUI.Label(new Rect(dx, dy, dw, 24f), prefix, labelSmall);
+                GUI.Label(new Rect(dx, dy + 26f, dw, 44f * k), e.name, labelStyle);
+                var wrap = new GUIStyle(labelStyle) { wordWrap = true, fontSize = Mathf.RoundToInt(17 * k) };
+                wrap.normal.textColor = new Color(0.85f, 0.88f, 0.92f);
+                GUI.Label(new Rect(dx, dy + 74f * k, dw, 140f * k), e.desc, wrap);
+
+                bool sel = IsEntrySelected(e);
+                string action = e.kind == 0
+                    ? (sel ? "EQUIPADA EN RANURA " + (armorySlot == 0 ? "A" : "B") : "EQUIPAR EN RANURA " + (armorySlot == 0 ? "A" : "B"))
+                    : (sel ? "SELECCIONADO" : "SELECCIONAR");
+                float by = contentY + contentH - 64f * k;
+                if (GUI.Button(new Rect(dx, by, dw, 46f * k), action, sel ? buttonStyle : buttonBig))
+                {
+                    ApplyArmoryEntry(e);
+                }
+            }
+
+            // Resumen del loadout y botón de volver.
+            GUI.Label(new Rect(30, h - 62 * k, w - 360, 40 * k),
+                      "Loadout: " + LoadoutStore.Load(CurrentCarId()).weaponA + " + " +
+                      LoadoutStore.Load(CurrentCarId()).weaponB + " · " +
+                      LoadoutStore.Load(CurrentCarId()).shield + " · " +
+                      LoadoutStore.Load(CurrentCarId()).spell,
+                      labelSmall);
+            if (GUI.Button(new Rect(w - 230 * k, h - 66 * k, 200 * k, 44 * k), "VOLVER", buttonStyle))
+            {
+                screen = MenuScreen.Main;
+                ApplySelection();
+            }
+        }
+
         void DrawSettings(float w, float h)
         {
             float k = Mathf.Max(1f, h / 900f);
             GUI.Label(new Rect(30, 24, w - 60, 56 * k), "AJUSTES", titleStyle);
 
             float x = 60 * k, y = 140 * k, bw = 520 * k, bh = 48 * k;
+
+            bool maxGraphics = Bootstrap.MaxGraphicsMode;
+            if (GUI.Button(new Rect(x, y, bw, bh),
+                           "Gráficos máximos (GPU): " + (maxGraphics ? "ON" : "OFF"), buttonStyle))
+                Bootstrap.SetMaxGraphicsMode(!maxGraphics);
+            y += bh + 12 * k;
 
             bool shadows = QualitySettings.shadows != ShadowQuality.Disable;
             if (GUI.Button(new Rect(x, y, bw, bh), "Sombras: " + (shadows ? "ON" : "OFF"), buttonStyle))
@@ -381,6 +622,8 @@ namespace ECDS
             {
                 int next = (QualitySettings.GetQualityLevel() + 1) % QualitySettings.names.Length;
                 QualitySettings.SetQualityLevel(next, true);
+                PlayerPrefs.SetInt("ecds.graphics.max", 0);
+                PlayerPrefs.Save();
             }
 
             if (GUI.Button(new Rect(30, h - 66 * k, 200 * k, 44 * k), "VOLVER", buttonStyle))

@@ -41,7 +41,7 @@ namespace ECDS.EditorTools
             PlayerSettings.SetApiCompatibilityLevel(BuildTargetGroup.Standalone, ApiCompatibilityLevel.NET_Standard);
             PlayerSettings.SetPropertyInt("activeInputHandler", 0, BuildTargetGroup.Standalone);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneLinux64,
-                new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLCore });
+                new[] { GraphicsDeviceType.OpenGLCore, GraphicsDeviceType.Vulkan });
             PlayerSettings.gpuSkinning = true;
             PlayerSettings.stripEngineCode = false;
             PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
@@ -50,13 +50,47 @@ namespace ECDS.EditorTools
 
         public static void Setup()
         {
-            if (!File.Exists(BootScenePath)) CreateBootScene();
+            if (!File.Exists(BootScenePath))
+                CreateBootScene();
+            else
+                EnsureBootScene();
             ConfigurePlayer();
 
             var scenes = new[] { new EditorBuildSettingsScene(BootScenePath, true) };
             EditorBuildSettings.scenes = scenes;
             AssetDatabase.SaveAssets();
             Debug.Log("[ECDS] Build settings: " + string.Join(", ", scenes[0].path));
+        }
+
+        static void EnsureBootScene()
+        {
+            var scene = EditorSceneManager.OpenScene(BootScenePath, OpenSceneMode.Single);
+            var bootstrapObject = GameObject.Find("Bootstrap");
+            if (bootstrapObject == null)
+            {
+                CreateBootScene();
+                return;
+            }
+
+            bool changed = false;
+            if (GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(bootstrapObject) > 0)
+            {
+                GameObjectUtility.RemoveMonoBehavioursWithMissingScript(bootstrapObject);
+                changed = true;
+            }
+
+            if (bootstrapObject.GetComponent<Bootstrap>() == null)
+            {
+                bootstrapObject.AddComponent<Bootstrap>();
+                changed = true;
+            }
+
+            if (changed)
+            {
+                EditorSceneManager.MarkSceneDirty(scene);
+                EditorSceneManager.SaveScene(scene, BootScenePath);
+                Debug.Log("[ECDS] Referencia de Bootstrap reparada en " + BootScenePath);
+            }
         }
 
         public static void SetupAndBuild()

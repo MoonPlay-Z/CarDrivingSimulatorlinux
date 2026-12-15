@@ -33,6 +33,21 @@ Shader "ECDS/WorldReplacement"
         _UseCutout ("Usar recorte alfa", Float) = 0
         _UseColorMask ("Usar máscara de color", Float) = 0
         _WheelSpecular ("Brillo metálico de rueda", Range(0,1)) = 0
+        _EmissionColor ("Color emisión", Color) = (0,0,0,1)
+        _EmissionStrength ("Intensidad emisión", Float) = 0
+        _InteriorDetail ("Detalle interior", Float) = 0
+        _InteriorSpecular ("Brillo interior", Range(0,1)) = 0
+        _RimColor ("Color rim", Color) = (1,1,1,1)
+        _RimPower ("Rim power", Float) = 3
+        _RimStrength ("Rim strength", Float) = 0
+        _UvScroll ("Scroll UV (x,y)", Vector) = (0,0,0,0)
+        _Dissolve ("Disolver", Range(0,1)) = 0
+        _ForceField ("Campo de fuerza", Float) = 0
+        _FFColor ("Color campo", Color) = (0.25,0.7,1,1)
+        _FFHexScale ("Escala hex", Float) = 8
+        _FFStrength ("Fuerza campo", Float) = 1
+        _HitPos ("Punto impacto", Vector) = (0,0,0,0)
+        _HitStrength ("Fuerza impacto", Float) = 0
     }
 
     SubShader
@@ -79,6 +94,47 @@ Shader "ECDS/WorldReplacement"
             float _WheelSpecular;
             float _ECDSWeather;
             fixed _Cutoff;
+            fixed4 _EmissionColor;
+            float _EmissionStrength;
+            float _InteriorDetail;
+            float _InteriorSpecular;
+            fixed4 _RimColor;
+            float _RimPower;
+            float _RimStrength;
+            float4 _UvScroll;
+            float _Dissolve;
+            float _ForceField;
+            fixed4 _FFColor;
+            float _FFHexScale;
+            float _FFStrength;
+            float4 _HitPos;
+            float _HitStrength;
+
+            float2 ecHexCoord(float2 p)
+            {
+                float2 r = float2(1.0, 1.7320508);
+                float2 h = r * 0.5;
+                float2 a = fmod(p, r) - h;
+                float2 b = fmod(p - h, r) - h;
+                return dot(a, a) < dot(b, b) ? a : b;
+            }
+
+            float ecHash(float2 p)
+            {
+                return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+            }
+
+            float ecNoise(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                float a = ecHash(i);
+                float b = ecHash(i + float2(1.0, 0.0));
+                float c = ecHash(i + float2(0.0, 1.0));
+                float d = ecHash(i + float2(1.0, 1.0));
+                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+            }
 
             struct appdata
             {
@@ -107,7 +163,7 @@ Shader "ECDS/WorldReplacement"
             {
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex) + _UvScroll.xy * _Time.y;
                 o.blendUv = TRANSFORM_TEX(v.uv, _BlendTex);
                 o.decalsUv = TRANSFORM_TEX(v.uv, _Decals);
                 o.wn = UnityObjectToWorldNormal(v.normal);
@@ -133,6 +189,11 @@ Shader "ECDS/WorldReplacement"
                 fixed4 vertexTint = lerp(fixed4(1, 1, 1, 1), i.color, hasVertexColor);
                 fixed4 mainTex = tex2D(_MainTex, i.uv);
                 fixed4 c = mainTex * _Color * vertexTint;
+                if (_Dissolve > 0.001)
+                {
+                    float dn = ecNoise(i.uv * 9.0 + _Time.y * 0.7);
+                    clip(dn - _Dissolve);
+                }
                 float3 n = normalize(i.wn);
                 if (_HasNormalMap > 0.5)
                 {
@@ -196,6 +257,22 @@ Shader "ECDS/WorldReplacement"
                     clip(c.a - 0.001);
 
                 float ndl = saturate(dot(n, normalize(_WorldSpaceLightPos0.xyz)));
+                if (_InteriorDetail > 0.5)
+                {
+                    float3 weights = abs(n);
+                    weights /= max(weights.x + weights.y + weights.z, 0.001);
+                    float3 detailPos = i.worldPos * 72.0;
+                    float grain = ecNoise(detailPos.yz) * weights.x +
+                                  ecNoise(detailPos.xz) * weights.y +
+                                  ecNoise(detailPos.xy) * weights.z;
+                    c.rgb *= lerp(0.97, 1.03, grain);
+
+                    float3 viewDir = normalize(_WorldSpaceCameraPos - i.worldPos);
+                    float3 halfDir = normalize(normalize(_WorldSpaceLightPos0.xyz) + viewDir);
+                    float specular = pow(saturate(dot(n, halfDir)), 40.0) *
+                                     _InteriorSpecular * ndl;
+                    c.rgb += _LightColor0.rgb * specular;
+                }
                 fixed3 ambient = max(UNITY_LIGHTMODEL_AMBIENT.rgb, fixed3(0.30, 0.32, 0.36));
                 c.rgb *= ambient + _LightColor0.rgb * ndl;
                 if (_HasRoughnessMap > 0.5)
@@ -206,6 +283,43 @@ Shader "ECDS/WorldReplacement"
                     float specular = pow(saturate(dot(n, halfDir)), lerp(96.0, 8.0, roughness)) *
                                      (1.0 - roughness) * 0.12;
                     c.rgb += _LightColor0.rgb * specular * ndl;
+                }
+                if (_RimStrength > 0.001 || _RimColor.rgb.r + _RimColor.rgb.g + _RimColor.rgb.b > 0.001)
+                {
+                    float3 rimView = normalize(_WorldSpaceCameraPos - i.worldPos);
+                    float rim = pow(1.0 - saturate(dot(n, rimView)), max(_RimPower, 0.25));
+                    c.rgb += _RimColor.rgb * rim * _RimStrength;
+                }
+                if (_EmissionStrength > 0.001)
+                {
+                    c.rgb = saturate(c.rgb * (1.0 + _EmissionStrength * 0.35) +
+                                     _EmissionColor.rgb * _EmissionStrength * 0.75);
+                }
+                if (_ForceField > 0.5)
+                {
+                    float3 ffView = normalize(_WorldSpaceCameraPos - i.worldPos);
+                    float ffFresnel = pow(1.0 - saturate(dot(n, ffView)), 2.2);
+                    float2 hc = ecHexCoord(i.uv * max(_FFHexScale, 0.5) +
+                                           float2(_Time.y * 0.16, _Time.y * 0.06));
+                    float hd = max(abs(hc.x), abs(hc.x) * 0.5 + abs(hc.y) * 0.8660254);
+                    float grid = smoothstep(0.40, 0.495, hd);
+                    float flowNoise = ecNoise(i.uv * max(_FFHexScale, 0.5) * 0.6 +
+                                              float2(_Time.y * 0.35, -_Time.y * 0.2));
+                    float flow = 0.55 + 0.45 * sin((i.uv.x + i.uv.y) * 12.0 -
+                                                    _Time.y * 4.0 + flowNoise * 3.0);
+                    float energy = grid * (0.65 + 0.55 * flow) + flow * 0.12;
+                    float ripple = 0.0;
+                    if (_HitStrength > 0.001)
+                    {
+                        float hitDist = distance(i.worldPos, _HitPos.xyz);
+                        float wave = 0.5 + 0.5 * sin(hitDist * 12.0 - _Time.y * 22.0);
+                        ripple = _HitStrength * exp(-hitDist * 0.9) * wave;
+                    }
+                    float ff = (energy * 0.7 + ffFresnel * 1.15 + ripple * 2.0) *
+                               max(_FFStrength, 0.0);
+                    c.rgb += _FFColor.rgb * ff;
+                    c.a = saturate(c.a + (ffFresnel * 0.25 + grid * 0.18 + ripple * 0.35) *
+                                   _FFColor.a * max(_FFStrength, 0.0));
                 }
                 c.rgb = min(c.rgb, 1.0);
 

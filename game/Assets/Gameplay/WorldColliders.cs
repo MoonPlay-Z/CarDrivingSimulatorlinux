@@ -9,8 +9,8 @@ namespace ECDS
     /// (`M_Road-City_New`) viene con MeshFilter/MeshRenderer pero sin
     /// MeshCollider, así que el coche la atraviesa y cae del mundo.
     ///
-    /// Reserva MeshCollider para superficies transitables y usa cajas aproximadas
-    /// en estructuras grandes para reducir el coste de PhysX.
+    /// Usa la geometría original en estructuras estáticas legibles y reserva
+    /// cajas aproximadas para mallas combinadas o no disponibles.
     /// </summary>
     public static class WorldColliders
     {
@@ -65,21 +65,48 @@ namespace ECDS
                 if (!floor)
                 {
                     GameObject target = go;
-                    Bounds meshBounds = mf.sharedMesh.bounds;
+                    Bounds localBounds = r.localBounds;
                     var lodGroup = go.GetComponentInParent<LODGroup>();
                     if (lodGroup != null)
                     {
                         if (!processedLodGroups.Add(lodGroup)) continue;
                         target = lodGroup.gameObject;
-                        if (!TryGetLodGroupLocalBounds(lodGroup, out meshBounds))
+                        int lodMeshesAdded;
+                        if (TryAddLodGroupColliders(lodGroup, out lodMeshesAdded))
+                        {
+                            meshAdded += lodMeshesAdded;
+                            added += lodMeshesAdded;
+                            if (added >= maxColliders) break;
+                            continue;
+                        }
+                        if (!TryGetLodGroupLocalBounds(lodGroup, out localBounds))
                         {
                             skipped++;
                             continue;
                         }
+
+                        AddBoundsBoxCollider(target, localBounds, false);
+                        boxAdded++;
+                        added++;
+                        if (added >= maxColliders) break;
+                        continue;
                     }
 
-                    AddBoundsBoxCollider(target, meshBounds, false);
-                    boxAdded++;
+                    // En static batching, sharedMesh puede abarcar toda la escena;
+                    // su collider no representaría la forma de este renderer.
+                    if (!r.isPartOfStaticBatch && mf.sharedMesh.isReadable &&
+                        mf.sharedMesh.vertexCount <= 60000)
+                    {
+                        var structureCollider = go.AddComponent<MeshCollider>();
+                        structureCollider.sharedMesh = mf.sharedMesh;
+                        structureCollider.convex = false;
+                        meshAdded++;
+                    }
+                    else
+                    {
+                        AddBoundsBoxCollider(target, localBounds, false);
+                        boxAdded++;
+                    }
                     added++;
                     if (added >= maxColliders) break;
                     continue;
@@ -90,7 +117,7 @@ namespace ECDS
                 {
                     if (flat)
                     {
-                        AddBoundsBoxCollider(go, mf.sharedMesh.bounds, true);
+                        AddBoundsBoxCollider(go, r.localBounds, true);
                         boxAdded++;
                         flatFallbacks++;
                         added++;
@@ -117,6 +144,35 @@ namespace ECDS
                       " BoxCollider), " + flatFallbacks + " aproximaciones planas, " +
                       unreadable + " mallas no legibles omitidas, " + skipped + " omitidas");
             return added;
+        }
+
+        static bool TryAddLodGroupColliders(LODGroup group, out int added)
+        {
+            added = 0;
+            var lods = group.GetLODs();
+            if (lods.Length == 0) return false;
+
+            var filters = new List<MeshFilter>();
+            foreach (var renderer in lods[0].renderers)
+            {
+                if (renderer == null || renderer.isPartOfStaticBatch) return false;
+                var filter = renderer.GetComponent<MeshFilter>();
+                if (filter == null || filter.sharedMesh == null ||
+                    !filter.sharedMesh.isReadable || filter.sharedMesh.vertexCount > 60000)
+                    return false;
+                filters.Add(filter);
+            }
+            if (filters.Count == 0) return false;
+
+            foreach (var filter in filters)
+            {
+                if (HasCollider(filter.gameObject)) continue;
+                var collider = filter.gameObject.AddComponent<MeshCollider>();
+                collider.sharedMesh = filter.sharedMesh;
+                collider.convex = false;
+                added++;
+            }
+            return added > 0;
         }
 
         static BoxCollider AddBoundsBoxCollider(GameObject go, Bounds meshBounds, bool thinSurface)

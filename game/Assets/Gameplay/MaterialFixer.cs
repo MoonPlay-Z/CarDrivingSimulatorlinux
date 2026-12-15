@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering;
 
 namespace ECDS
 {
@@ -63,7 +62,8 @@ namespace ECDS
                     string goName = r.gameObject.name.ToLowerInvariant();
                     if (goName.Contains("shadowform") || goName.Contains("shadowplane") ||
                         goName.Contains("blobshadow") || goName.Contains("collider") ||
-                        goName.Contains("flare"))
+                        goName.Contains("flare") || goName.Contains("watersplash") ||
+                        goName.Contains("waterwake"))
                     {
                         r.enabled = false;
                         continue;
@@ -153,6 +153,7 @@ namespace ECDS
 
                     if (src.name.EndsWith("(Built-in)")) continue;
 
+                    bool interior = root != null && IsInteriorName(r.gameObject.name + " " + src.name);
                     bool hasMainTex = src.HasProperty("_MainTex");
                     if (hasMainTex) s_withMainTex++;
                     else
@@ -182,12 +183,12 @@ namespace ECDS
                     if (decalsTex != null && src.HasProperty("_Decals"))
                         src.SetTexture("_Decals", decalsTex);
 
-                    string key = src.name;
+                    string key = src.name + (interior ? " (Interior)" : "");
                     bool staticBatch = root == null && r.isPartOfStaticBatch;
                     if (!cache.TryGetValue(key, out var nm))
                     {
                         nm = Build(src, diffuse, transparent, cutout, worldReplacement,
-                                   libTex, blendTex, decalsTex);
+                                   libTex, blendTex, decalsTex, interior);
                         cache[key] = nm;
                     }
                     if (staticBatch && worldReplacement != null)
@@ -238,6 +239,16 @@ namespace ECDS
                    name.Contains("unregisteredoverlay") || name.Contains("video 16:9");
         }
 
+        static bool IsInteriorName(string value)
+        {
+            string low = value.ToLowerInvariant();
+            return low.Contains("interior") || low.Contains("dashboard") ||
+                   low.Contains("dash") || low.Contains("seat") ||
+                   low.Contains("steering") || low.Contains("cockpit") ||
+                   low.Contains("carpet") || low.Contains("leather") ||
+                   low.Contains("console") || low.Contains("instrument");
+        }
+
         static Texture2D transparentTex;
 
         /// <summary>Hace invisible un material incluso dentro de un batch estático.</summary>
@@ -262,7 +273,7 @@ namespace ECDS
 
         static Material Build(Material src, Shader diffuse, Shader transparent, Shader cutout,
                               Shader worldReplacement, Texture libTex, Texture blendTex,
-                              Texture decalsTex)
+                              Texture decalsTex, bool interior)
         {
             string low = src.name.ToLowerInvariant();
             // Transparencia SOLO por nombre: la cola de render de los bundles no
@@ -277,7 +288,6 @@ namespace ECDS
                          low.Contains("water") || low.Contains("smoke") ||
                          low.Contains("shadow") || low.Contains("reflection") ||
                          low.Contains("decal");
-            bool twoSided = low.Contains("interior") || glass;
             bool cut = TextureLibrary.IsCutout(src.name) && !low.Contains("glass") && !low.Contains("window");
             bool useWorldReplacement = worldReplacement != null;
             var shader = useWorldReplacement ? worldReplacement : (cut ? cutout : (alpha ? transparent : diffuse));
@@ -333,9 +343,9 @@ namespace ECDS
             if (glass)
             {
                 if (color.r + color.g + color.b > 2.4f)
-                    color = new Color(0.22f, 0.28f, 0.32f, 0.40f);
+                    color = new Color(0.08f, 0.10f, 0.12f, 0.78f);
                 else
-                    color.a = Mathf.Min(color.a, 0.45f);
+                    color.a = Mathf.Min(color.a, 0.78f);
 
                 // También en el material original: los renderers batcheados usan
                 // este material y el shader de reemplazo lee de aquí el alfa.
@@ -346,32 +356,45 @@ namespace ECDS
 
             if (useWorldReplacement)
             {
-                if (TextureLibrary.IsParkTerrain(src.name))
+                if (interior)
                 {
-                    Texture2D normal = TextureLibrary.GetNormalForMaterial(src.name);
-                    Texture2D roughness = TextureLibrary.GetRoughnessForMaterial(src.name);
-                    if (TextureLibrary.UsesPbrParkGrass && (normal == null || roughness == null))
-                        Debug.LogWarning("[ECDS] Pack PBR de césped incompleto para " + src.name +
-                                         "; se esperaba albedo, normal y roughness.");
+                    bool instrument = low.Contains("instrument") || low.Contains("gauge") ||
+                                     low.Contains("meter") || low.Contains("display") ||
+                                     low.Contains("screen");
+                    nm.SetColor("_EmissionColor", instrument
+                        ? new Color(0.18f, 0.30f, 0.38f)
+                        : new Color(0.24f, 0.25f, 0.27f));
+                    nm.SetFloat("_EmissionStrength", instrument ? 0.7f : 0.5f);
+                    nm.SetFloat("_InteriorDetail", 1f);
+                    nm.SetFloat("_InteriorSpecular", instrument ? 0.2f : 0.12f);
+                }
 
-                    if (normal != null)
-                    {
-                        nm.SetTexture("_BumpMap", normal);
-                        nm.SetTextureScale("_BumpMap", nm.GetTextureScale("_MainTex"));
-                        nm.SetTextureOffset("_BumpMap", nm.GetTextureOffset("_MainTex"));
-                        nm.SetFloat("_HasNormalMap", 1f);
-                    }
-                    if (roughness != null)
-                    {
-                        nm.SetTexture("_RoughnessMap", roughness);
-                        nm.SetTextureScale("_RoughnessMap", nm.GetTextureScale("_MainTex"));
-                        nm.SetTextureOffset("_RoughnessMap", nm.GetTextureOffset("_MainTex"));
-                        nm.SetFloat("_HasRoughnessMap", 1f);
-                    }
+                // Normal y roughness para cualquier material que los tenga
+                // disponible (parque, asfalto, edificios, etc.).
+                Texture2D normal = TextureLibrary.GetNormalForMaterial(src.name);
+                Texture2D roughness = TextureLibrary.GetRoughnessForMaterial(src.name);
+                if (TextureLibrary.IsParkTerrain(src.name) &&
+                    (normal == null || roughness == null))
+                    Debug.LogWarning("[ECDS] Pack PBR de césped incompleto para " + src.name +
+                                     "; se esperaba albedo, normal y roughness.");
+
+                if (normal != null)
+                {
+                    nm.SetTexture("_BumpMap", normal);
+                    nm.SetTextureScale("_BumpMap", nm.GetTextureScale("_MainTex"));
+                    nm.SetTextureOffset("_BumpMap", nm.GetTextureOffset("_MainTex"));
+                    nm.SetFloat("_HasNormalMap", 1f);
+                }
+                if (roughness != null)
+                {
+                    nm.SetTexture("_RoughnessMap", roughness);
+                    nm.SetTextureScale("_RoughnessMap", nm.GetTextureScale("_MainTex"));
+                    nm.SetTextureOffset("_RoughnessMap", nm.GetTextureOffset("_MainTex"));
+                    nm.SetFloat("_HasRoughnessMap", 1f);
                 }
 
                 nm.SetFloat("_UseCutout", cut ? 1f : 0f);
-                nm.SetFloat("_Cull", twoSided ? 0f : 2f);
+                nm.SetFloat("_Cull", 0f);
                 nm.SetFloat("_ZWrite", glass ? 0f : 1f);
                 if (glass) nm.renderQueue = (int)RenderQueue.Transparent;
                 bool useWheelColorMask = low.Contains("carwheel");

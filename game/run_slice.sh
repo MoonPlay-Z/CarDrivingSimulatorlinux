@@ -13,7 +13,18 @@ BUILD_DIR="$(dirname "$GAME")"
 export __GL_SHADER_DISK_CACHE_PATH="$BUILD_DIR/shadercache"
 mkdir -p "$BUILD_DIR/shadercache"
 
+GRAPHICS_API="${ECDS_GRAPHICS_API:-glcore}"
+case "$GRAPHICS_API" in
+  glcore) GRAPHICS_ARGS=(-force-glcore) ;;
+  vulkan) GRAPHICS_ARGS=(-force-vulkan) ;;
+  auto) GRAPHICS_ARGS=() ;;
+  *)
+    echo "ECDS_GRAPHICS_API debe ser glcore, vulkan o auto (recibido: $GRAPHICS_API)"
+    exit 2
+    ;;
+esac
+
 if command -v gamemoderun >/dev/null 2>&1; then
-  exec gamemoderun "$GAME" -logFile - "$@"
+  exec gamemoderun "$GAME" "${GRAPHICS_ARGS[@]}" -logFile - "$@"
 fi
-exec "$GAME" -logFile - "$@"
+exec "$GAME" "${GRAPHICS_ARGS[@]}" -logFile - "$@"

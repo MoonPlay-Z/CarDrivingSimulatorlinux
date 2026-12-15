@@ -18,7 +18,9 @@ analysis/                 scripts Python (UnityPy) de extracción y análisis
   scene_data_dump.py      datos de gameplay (traffic, waypoints, …) a JSON
   patch_bundles.py        parchea m_TargetPlatform en los bundles (13→24)
 docs/INFORME_FASE1.md     auditoría técnica completa de la fase 1
-game/Assets/Gameplay/     código del remake (C#): Bootstrap, coche, cámara, HUD
+game/Assets/Gameplay/     código del remake (C#): Bootstrap, coche, cámara, HUD, menú
+  game/Assets/Gameplay/BlobShadow.cs, VisualUpgrade.cs, PostProcessingSetup.cs
+game/Assets/Gameplay/Combat/  sistema de combate procedural (armas, magia, escudos, muros, enemigos)
 game/Assets/Editor/       SliceSetup: crea Boot.unity, configura player, compila
 game/build_slice.sh       build batchmode del player Linux
 game/run_slice.sh         ejecución con ajustes para Intel UHD 630
@@ -37,6 +39,11 @@ UNITY_EDITOR=/ruta/Unity ./game/build_slice.sh
 
 # ejecutar
 ./game/run_slice.sh
+
+# ejecutar pruebas automáticas de combate
+GAME="$PWD/work/game/build/ECDS.x86_64" ./game/run_slice.sh -autoplay -magictest
+# flags: -combattest -magictest -projectiletest -fxtest
+# captura y cierre automático: -capture /tmp/shot.png -capturedelay 10
 
 # análisis
 python3 analysis/scan_assets.py
@@ -60,8 +67,12 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
      Los materiales sin textura por área se loguean.
 
 3. **Suelo y colisiones**: los bundles no siempre traen collider.
-   - `WorldColliders.Ensure()` añade `MeshCollider` a calzadas, pisos y edificios
-     grandes (excluye planos de ayuda, billboards, VFX, agua).
+   - `WorldColliders.Ensure()` añade `MeshCollider` a calzadas/pisos legibles y
+     cajas a edificios y muros (excluye planos de ayuda, billboards, VFX, agua).
+     **Importante**: en static batching `meshFilter.sharedMesh.bounds` es la malla
+     combinada de toda la escena (cientos de metros). Para las cajas hay que usar
+     `renderer.localBounds` / `renderer.bounds`; si no, se crean colliders gigantes
+     que bloquean proyectiles y coches.
    - `CarSetup.EnsurePhysics` garantiza `Rigidbody` + `BoxCollider` al coche.
    - Si el coche cae del mundo (`y < respawnPos.y - 20`), reaparece en el
      StartPoint (`ResetCar`).
@@ -80,11 +91,21 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
    - `cam.SetReplacementShader(repl, null)` cubre todo lo que el batch no
      alcance (1355 renderers).
 
-6. **Controles y autopilot**: las teclas son WASD + flechas, Space (freno), R
-   (reset).
-   - `-drive` enciende autopilot (acelera 7 s; se apaga con cualquier tecla).
+6. **Controles y autopilot**: las teclas son WASD + flechas, Space (freno),
+   Shift (mano), C (cámara), Backspace (reset) y P (autopilot).
+   - Combate: clic izq/J disparar, clic der apuntar, R recargar, Tab/rueda
+     cambiar arma, 1-5 + Q escudo, F hechizo (Z/X cambia), G muro (H variante),
+     Esc menú.
+   - `-drive`/`-autoplay` encienden autopilot (acelera 7 s; se apaga con
+     cualquier tecla).
    - `-noinput` ignora el teclado (útil para capturas estáticas).
    - `-car car_023` fuerza el coche inicial.
+   - `-armory` abre directamente la Armería; `-cammode 0..3` elige la vista
+     inicial (Persecución, Capó, Parachoques, Volante); `-capture <ruta>` con
+     `-capturedelay <s>` guarda captura y cierra el player.
+   - `FollowCamera` calcula sus offsets con las cotas de la carrocería (excluye
+     VFX y `ProcMesh.VisualLayer`). Capó, parachoques y volante van rígidos al
+     coche (sin suavizado en espacio de mundo) para no retrasarse a velocidad.
    - Si el coche está casi parado y no hay input, el rig se congela (no rueda
      solo cuesta abajo).
 
@@ -101,7 +122,42 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
 
 9. **Diagnóstico rápido**: al arrancar, `Bootstrap` imprime los conteos de renderers
    activos, static batch y shaders no Built-in. Si ves magenta, revisa los shaders que
-   siguen activos; los materiales opacos no deben usar alpha-test.
+   siguen activos; los materiales opacos no deben usar alpha-test. Los renderers
+   `watersplash`/`waterwake` del coche quedan desactivados en `MaterialFixer`.
+
+10. **Combate y Armería**: todo el combate está en `Assets/Gameplay/Combat/` y se
+    orquesta desde `CombatRig.Attach()` (llamado en `Bootstrap.SpawnPlayer`). Los
+    catálogos están en C# (`WeaponCatalog`, `MagicCatalog`), el loadout por coche
+    en `PlayerPrefs` vía `LoadoutStore` y se edita en la pantalla Armería de
+    `MainMenuUI`. Los proyectiles usan barrido continuo y pool; solo se interceptan
+    proyectiles de equipos distintos (jugador vs. enemigo). `ProjectileManager.Update`
+    itera sobre un snapshot porque las explosiones en cadena modifican la lista de
+    activos. `VfxSystem`, `ExplosionSystem` y `ProjectileManager` son singletons con
+    `DontDestroyOnLoad`; `Bootstrap.BackToMenu` limpia pools y estado. Las pruebas
+    automáticas son `-combattest`, `-magictest`, `-projectiletest`, `-fxtest`
+    (siempre junto a `-autoplay` para entrar al juego; corren en bucle hasta que
+    se cierra el proceso con timeout y se revisan por excepciones y logs de estado).
+    - **Apuntado**: en juego manual (`!car.lockInput`, `testKind == None`),
+      `CombatRig.UpdateAim(useMouse=true)` lanza un rayo desde la cámara con
+      `Input.mousePosition`; `MouseAimActive` hace visible el cursor y `SliceHud`
+      dibuja la mirilla en él. Clic derecho (`adsActive`) activa `FollowCamera.aimZoom`
+      (FOV ~44°, cámara más cerca, menos dispersión y asistencia de 18 px).
+      Las pruebas automáticas usan apuntado determinista al centro.
+    - **Hechizos dirigidos**: `SpellCaster.GroundPoint()` centra Ola de Escarcha
+      (26 m) y Singularidad (48 m) en el cursor/suelo; Tormenta Encadenada prioriza
+      `rig.AimedEnemy`; meteoros y orbe gravitatorio reciben `targetPoint`.
+    - **Sinergias**: en `Damageable.TakeDamage`, Fuego sobre objetivo con `chill`
+      multiplica ×1.35 y vaporiza; Rayo sobre objetivo con `burn` multiplica ×1.25 y
+      salta al enemigo cercano (profundidad limitada con `s_synergyDepth`).
+    - **Visuales de campos de fuerza**: `ECDSWorldReplacement.shader` tiene
+      `_ForceField`, `_FFColor`, `_FFHexScale`, `_FFStrength`, `_HitPos`,
+      `_HitStrength` y `_Dissolve`; `CombatMaterials.CreateForceFieldMaterial()`
+      los configura. `ShieldSystem` y `EarthAbility`/`WallHealth` animan aparición,
+      impacto, parpadeo y disolución con esos materiales (renderQueue 3100/3050).
+      Cuidado: los materiales transparentes deben mantener `_Cull=0`, `_ZWrite=0`.
+    - **HUD**: `SliceHud` usa `CombatStats.LastPlayerHitTime/LastPlayerKillTime` para
+      hitmarker y aviso de baja, barra de vida del objetivo con estados, y muestra
+      recarga/carga/ADS, vida, maná, escudo, hechizo, muro y la tira de 6 hechizos.
 
 ## Restricciones
 - **Nunca** commitear APK, bundles, texturas, `dump.cs`, DLLs stub ni JSON
@@ -111,15 +167,22 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
 - Versión de Unity fija: 6000.0.71f1. Cambiarla rompe la compatibilidad con los bundles.
 - No hacer commit ni push hasta autorización del usuario.
 
-## Bloqueo actual (2026-12-14)
+## Estado actual (2026-12-15)
 - Scene `LA_02_SceneCITY` carga tras parchear `m_TargetPlatform` 13→24.
 - Shaders GLES3 → magenta; solucionado con `ECDSWorldReplacement.shader` + `MaterialFixer`.
-- Coche estable en StartPoint con colisiones y respawn.
-- 4 ruedas visuales desde el preset; pintura aplicada.
-- Sin pixels magenta en captura; 60 fps en i7-9700 + UHD 630 a 1680×1018.
-- **Pendiente**: 37 de 46 coches del garaje requieren placeholder prefabs (9 tienen bundle directo) - los placeholder P-car-*.prefab en StreamingAssets no son detectados por AllAssetNames() automaticamente, requiriendo integración manual o sistema de carga alternativo.
-- **Pendiente**: diagnosticar materiales grandes sin textura (log "sin textura por área").
-- **Pendiente**: navegación del menú (garaje/pintura/Jugar/Esc) y colisiones contra estructuras.
+- 46/46 coches del garaje con prefab funcional; pintura y física aplicadas.
+- Menú completo: Main → Garaje → Pintura → Armería → Ajustes, con navegación y `Esc`.
+- Combate implementado y probado: 11 armas de fuego + 6 mágicas, 6 hechizos, 5 escudos,
+  6 muros, explosiones, intercepciones, torretas/drones/barriles y HUD.
+- Colisiones de edificios corregidas usando `renderer.localBounds` en static batches.
+- `-combattest`, `-magictest`, `-projectiletest` y `-fxtest` (con `-autoplay`) corren sin
+  excepciones y ~60 fps en i7-9700 + UHD 630; capturas sin píxeles magenta ni shaders
+  no Built-in.
+- Combate pulido: apuntado con ratón + ADS (clic derecho), hechizos dirigidos al cursor,
+  sinergias elementales, visuales de escudos/muros con campo de fuerza hexagonal, ripple
+  por impacto y disolución animada; HUD con mirilla en cursor, hitmarker, barra de vida
+  del objetivo y tira de hechizos con recarga/maná.
+- **Pendiente**: diagnosticar los materiales grandes sin textura (log "sin textura por área").
 
 ## Mejoras de física implementadas (ArcadeCarController.cs)
 - **Transferencia de peso dinámica**: El peso se traslada entre ejes durante aceleración y frenado, afectando la rigidez de fricción de los WheelCollider.

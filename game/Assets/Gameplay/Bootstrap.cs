@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.Rendering;
 
 namespace ECDS
 {
@@ -14,6 +15,7 @@ namespace ECDS
     public class Bootstrap : MonoBehaviour
     {
         public const string BundleFolder = "Bundles";
+        const string MaxGraphicsPreference = "ecds.graphics.max";
         public string sceneToLoad = "LA_02_SceneCITY";
         public string carBundle = "car_043";
         public string carPrefab = "P_car-043_DNW_N3_01";
@@ -34,18 +36,40 @@ namespace ECDS
             DontDestroyOnLoad(gameObject);
         }
 
+        public static bool MaxGraphicsMode
+        {
+            get { return PlayerPrefs.GetInt(MaxGraphicsPreference, 1) != 0; }
+        }
+
+        public static void SetMaxGraphicsMode(bool enabled)
+        {
+            int qualityCount = QualitySettings.names.Length;
+            if (qualityCount > 0)
+                QualitySettings.SetQualityLevel(enabled ? qualityCount - 1 : Mathf.Min(3, qualityCount - 1), true);
+
+            QualitySettings.vSyncCount = enabled ? 1 : 0;
+            QualitySettings.shadows = enabled ? ShadowQuality.All : ShadowQuality.HardOnly;
+            QualitySettings.shadowResolution = enabled ? ShadowResolution.VeryHigh : ShadowResolution.High;
+            QualitySettings.shadowCascades = enabled ? 4 : 2;
+            QualitySettings.shadowDistance = enabled ? 150f : 45f;
+            QualitySettings.antiAliasing = enabled ? 8 : 0;
+            QualitySettings.lodBias = enabled ? 2f : 1.2f;
+            QualitySettings.maximumLODLevel = 0;
+            QualitySettings.globalTextureMipmapLimit = 0;
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            QualitySettings.realtimeReflectionProbes = enabled;
+            QualitySettings.softParticles = enabled;
+            QualitySettings.skinWeights = enabled ? SkinWeights.Unlimited : SkinWeights.FourBones;
+            QualitySettings.streamingMipmapsActive = false;
+            Application.targetFrameRate = 60;
+
+            PlayerPrefs.SetInt(MaxGraphicsPreference, enabled ? 1 : 0);
+            PlayerPrefs.Save();
+        }
+
         IEnumerator Start()
         {
-            Application.targetFrameRate = 60;
-            QualitySettings.vSyncCount = 0;
-            QualitySettings.shadows = ShadowQuality.HardOnly;
-            QualitySettings.shadowDistance = 45f;
-            QualitySettings.antiAliasing = 0;
-            QualitySettings.lodBias = 1.2f;
-            // Texturas a resolución completa con filtrado anisotrópico y trilineal:
-            // es la mejora de calidad más barata en la UHD 630.
-            QualitySettings.masterTextureLimit = 0;
-            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            SetMaxGraphicsMode(MaxGraphicsMode);
             Time.fixedDeltaTime = 0.02f;
             Physics.defaultSolverIterations = 8;
 
@@ -83,14 +107,16 @@ namespace ECDS
             // Cielo/ambiente: los shaders de skybox del bundle no compilan en Linux.
             SetupLighting();
             RenderSettings.fog = true;
-            RenderSettings.fogColor = new Color(0.62f, 0.71f, 0.82f);
-            RenderSettings.fogMode = FogMode.Linear;
+            RenderSettings.fogColor = new Color(0.58f, 0.66f, 0.78f);
+            RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogStartDistance = 260f;
             RenderSettings.fogEndDistance = 900f;
 
             DisableMobileAdObjects();
             TextureLibrary.Init();
             MaterialFixer.Fix();
+            VisualUpgrade.Init();
+            PostProcessingSetup.Init();
             WorldColliders.Ensure();
             StartCoroutine(DiagnoseMaterials());
             SetupMenuCamera();
@@ -101,6 +127,7 @@ namespace ECDS
 
             ParseCarArg();
             if (HasArg("-autoplay")) Play();
+            if (!string.IsNullOrEmpty(capturePath)) StartCoroutine(CaptureRoutine());
         }
 
         void DisableMobileAdObjects()
@@ -122,6 +149,9 @@ namespace ECDS
             Debug.Log("[ECDS] Objetos publicitarios móviles desactivados: " + disabled);
         }
 
+        string capturePath;
+        float captureDelay = 8f;
+
         void ParseCarArg()
         {
             var args = System.Environment.GetCommandLineArgs();
@@ -134,7 +164,26 @@ namespace ECDS
                     Debug.Log("[ECDS] Coche forzado por línea de comandos: " + selectedCarId +
                               " -> " + selectedCarPrefab);
                 }
+                else if (args[i] == "-capture")
+                {
+                    capturePath = args[i + 1];
+                }
+                else if (args[i] == "-capturedelay")
+                {
+                    float.TryParse(args[i + 1], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out captureDelay);
+                }
             }
+        }
+
+        IEnumerator CaptureRoutine()
+        {
+            yield return new WaitForSecondsRealtime(Mathf.Max(0.5f, captureDelay));
+            yield return new WaitForEndOfFrame();
+            ScreenCapture.CaptureScreenshot(capturePath);
+            Debug.Log("[ECDS] Captura solicitada: " + capturePath);
+            yield return new WaitForSecondsRealtime(1.5f);
+            Application.Quit();
         }
 
         IEnumerator DiagnoseMaterials()
@@ -202,9 +251,10 @@ namespace ECDS
                 sun.type = LightType.Directional;
                 go.transform.rotation = Quaternion.Euler(48f, -34f, 0f);
             }
-            sun.color = new Color(1f, 0.95f, 0.86f);
-            sun.intensity = 0.92f;
-            sun.shadows = LightShadows.None;
+            sun.color = new Color(1f, 0.96f, 0.88f);
+            sun.intensity = 1.15f;
+            sun.shadows = LightShadows.Soft;
+            sun.shadowStrength = 0.95f;
 
             RenderSettings.sun = sun;
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
@@ -219,6 +269,7 @@ namespace ECDS
                 sky.SetColor("_Zenith", new Color(0.26f, 0.47f, 0.78f));
                 sky.SetColor("_SunColor", new Color(1f, 0.96f, 0.84f));
                 sky.SetVector("_SunDir", (sun.transform.rotation * Vector3.forward).normalized);
+                sky.SetFloat("_Cloudiness", 0.3f);
                 RenderSettings.skybox = sky;
             }
             else
@@ -319,7 +370,7 @@ namespace ECDS
             }
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.backgroundColor = new Color(0.55f, 0.68f, 0.82f);
-            cam.useOcclusionCulling = true;
+            cam.useOcclusionCulling = false;
             // Una etiqueta vacía hace que Unity reemplace todos los shaders;
             // null no garantiza renderizar materiales sin una etiqueta RenderType.
             var repl = Resources.Load<Shader>("ECDSWorldReplacement");
@@ -491,7 +542,7 @@ namespace ECDS
                 var rb = currentCar.GetComponent<Rigidbody>();
                 if (rb != null)
                 {
-                    rb.velocity = Vector3.zero;
+                    rb.linearVelocity = Vector3.zero;
                     rb.angularVelocity = Vector3.zero;
                 }
             }
@@ -517,8 +568,20 @@ namespace ECDS
             if (!IsPlaying) return;
             IsPlaying = false;
             if (currentCar != null) { Destroy(currentCar); currentCar = null; }
+            var traffic = transform.Find("ECDS_Traffic");
+            if (traffic != null) Destroy(traffic.gameObject);
             if (hud != null) { Destroy(hud); hud = null; }
+            StartCoroutine(CleanupCombatNextFrame());
             SetupMenuCamera();
+        }
+
+        IEnumerator CleanupCombatNextFrame()
+        {
+            yield return null;
+            ProjectileManager.ClearAll();
+            VfxSystem.ClearAll();
+            ExplosionSystem.ClearPending();
+            CombatStats.Reset();
         }
 
         IEnumerator LoadBundles()
@@ -668,6 +731,60 @@ namespace ECDS
             return null;
         }
 
+        GameObject[] LoadTrafficPrefabs()
+        {
+            var prefabs = new List<GameObject>();
+            var assetNames = AllAssetNames();
+            for (int i = 1; i <= 8; i++)
+            {
+                string prefabName = "pl_car_traffic_" + i.ToString("00") + ".prefab";
+                foreach (string assetName in assetNames)
+                {
+                    if (string.IsNullOrEmpty(assetName))
+                        continue;
+                    string normalizedName = assetName.Replace('\\', '/').ToLowerInvariant();
+                    if (!normalizedName.EndsWith("/" + prefabName) && normalizedName != prefabName)
+                        continue;
+
+                    var prefab = LoadPrefabByName(assetName);
+                    if (prefab != null)
+                    {
+                        prefabs.Add(prefab);
+                        break;
+                    }
+                }
+            }
+
+            if (prefabs.Count == 0)
+                Debug.LogWarning("[ECDS] No se encontraron prefabs PL_Car_Traffic_01..08.");
+            else
+                Debug.Log("[ECDS] Prefabs de tráfico cargados: " + prefabs.Count);
+            return prefabs.ToArray();
+        }
+
+        GameObject[] LoadBattleVehiclePrefabs()
+        {
+            var prefabs = new List<GameObject>();
+            var seen = new HashSet<string>();
+            List<CarInfo> cars = CarGarage.Load(AllAssetNames());
+            foreach (var car in cars)
+            {
+                if (car == null || string.IsNullOrEmpty(car.prefabName) ||
+                    !seen.Add(car.prefabName))
+                    continue;
+
+                var prefab = LoadPrefabByName(car.prefabName);
+                if (prefab != null)
+                    prefabs.Add(prefab);
+            }
+
+            if (prefabs.Count == 0)
+                prefabs.AddRange(LoadTrafficPrefabs());
+
+            Debug.Log("[ECDS] Modelos de coches para la batalla: " + prefabs.Count);
+            return prefabs.ToArray();
+        }
+
         // Instancia el coche en el StartPoint y lo prepara (controlador, cámara, HUD).
         GameObject SpawnCarAtStart(string prefabName)
         {
@@ -698,7 +815,13 @@ namespace ECDS
 
             // Física fiable: los prefabs no siempre traen collider utilizable.
             CarSetup.EnsurePhysics(car);
-            CarSetup.EnsureClearSpawn(car, groundY);
+            if (!CarSetup.EnsureClearSpawn(car, groundY))
+            {
+                Destroy(car);
+                return null;
+            }
+            lastSpawnPos = car.transform.position;
+            lastSpawnRot = car.transform.rotation;
 
             if (car.GetComponent<ArcadeCarController>() == null)
                 car.AddComponent<ArcadeCarController>();
@@ -720,7 +843,7 @@ namespace ECDS
                 cam = camGo.AddComponent<Camera>();
                 camGo.tag = "MainCamera";
             }
-            cam.useOcclusionCulling = true;
+            cam.useOcclusionCulling = false;
             if (cam.GetComponent<FollowCamera>() == null) cam.gameObject.AddComponent<FollowCamera>();
 
             var follow = cam.GetComponent<FollowCamera>();
@@ -728,8 +851,17 @@ namespace ECDS
             follow.SnapBehind();
 
             int matsFixed = MaterialFixer.Fix(car);
+            CarPaint.AttachBranding(car);
 
             currentCar = car;
+            BlobShadow.Setup(currentCar.transform);
+            // Reflection probe en tiempo real (baja resolución) para la pintura
+            // y los cristales del coche.
+            var probe = car.AddComponent<ReflectionProbe>();
+            probe.mode = ReflectionProbeMode.Realtime;
+            probe.resolution = 128;
+            probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+            probe.transform.position = car.transform.position;
             Debug.Log("[ECDS] Coche en " + pos + " rot " + rot.eulerAngles +
                       " | prefab: " + (currentCar.name));
             return car;
@@ -746,6 +878,22 @@ namespace ECDS
             if (string.IsNullOrEmpty(prefab)) prefab = ResolvePrefabName(selectedCarId);
             if (string.IsNullOrEmpty(prefab)) prefab = carPrefab;
             SpawnCarAtStart(prefab);
+
+            // Sistema de combate: armas, magia, escudos, muros y arena de enemigos.
+            if (currentCar != null)
+            {
+                var controller = currentCar.GetComponent<ArcadeCarController>();
+                if (controller != null)
+                    CombatRig.Attach(currentCar, controller, selectedCarId);
+            }
+
+            if (currentCar != null)
+            {
+                var trafficRoot = new GameObject("ECDS_Traffic");
+                trafficRoot.transform.SetParent(transform, false);
+                trafficRoot.AddComponent<TrafficManager>().Configure(
+                    currentCar.transform, LoadBattleVehiclePrefabs(), LoadWheelPrefab());
+            }
 
             if (hud == null) hud = gameObject.AddComponent<SliceHud>();
             StartCoroutine(FinishCarSetup());
@@ -796,6 +944,8 @@ namespace ECDS
                 Destroy(currentCar);
                 currentCar = null;
             }
+            var traffic = transform.Find("ECDS_Traffic");
+            if (traffic != null) Destroy(traffic.gameObject);
             SpawnCarAtStart(info.prefabName);
         }
     }
