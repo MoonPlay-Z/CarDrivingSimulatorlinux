@@ -20,7 +20,10 @@ analysis/                 scripts Python (UnityPy) de extracción y análisis
 docs/INFORME_FASE1.md     auditoría técnica completa de la fase 1
 game/Assets/Gameplay/     código del remake (C#): Bootstrap, coche, cámara, HUD, menú
   game/Assets/Gameplay/BlobShadow.cs, VisualUpgrade.cs, PostProcessingSetup.cs
-game/Assets/Gameplay/Combat/  sistema de combate procedural (armas, magia, escudos, muros, enemigos)
+  game/Assets/Gameplay/Audio/      F0 audio procedural (Synth, AudioDirector, motor, derrape, impacto, ambiente)
+  game/Assets/Gameplay/Meta/       F1 meta-progresión (ProgressStore en PlayerPrefs, ScoreSystem, misiones)
+  game/Assets/Gameplay/PauseMenu.cs, SpectacleController.cs, PerfDirector.cs, WorldEvents.cs
+game/Assets/Gameplay/Combat/  sistema de combate procedural (armas, magia, escudos, muros, enemigos, HitStop, CombatPopups)
 game/Assets/Editor/       SliceSetup: crea Boot.unity, configura player, compila
 game/build_slice.sh       build batchmode del player Linux
 game/run_slice.sh         ejecución con ajustes para Intel UHD 630
@@ -43,7 +46,11 @@ UNITY_EDITOR=/ruta/Unity ./game/build_slice.sh
 # ejecutar pruebas automáticas de combate
 GAME="$PWD/work/game/build/ECDS.x86_64" ./game/run_slice.sh -autoplay -magictest
 # flags: -combattest -magictest -projectiletest -fxtest
+#        -audiotest -juicetest -scoretest -spectacletest -worldtest
 # captura y cierre automático: -capture /tmp/shot.png -capturedelay 10
+# mostrar modos F3 en captura: -autoplay -cineshow|-slowshow|-photoshow [-autocapture]
+# gráficos fijados: -lowgraphics (Rendimiento) / -highgraphics (Ultra)
+# borrar meta-progreso de PlayerPrefs: -resetprogress; silenciar: -noaudio
 
 # análisis
 python3 analysis/scan_assets.py
@@ -95,7 +102,11 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
    Shift (mano), C (cámara), Backspace (reset) y P (autopilot).
    - Combate: clic izq/J disparar, clic der apuntar, R recargar, Tab/rueda
      cambiar arma, 1-5 + Q escudo, F hechizo (Z/X cambia), G muro (H variante),
-     Esc menú.
+     Esc pausa.
+   - Espectáculo (F3): V cámara cine (4 planos), T slow-mo, B modo foto
+     (pausa; ratón orbita, rueda zoom, H muestra/oculta HUD, Enter guarda PNG en
+     `Application.persistentDataPath/ecds_foto_*.png`, B/Esc sale). Esc en
+     partida abre `PauseMenu` (Continuar / Reanudar coche / Menú).
    - `-drive`/`-autoplay` encienden autopilot (acelera 7 s; se apaga con
      cualquier tecla).
    - `-noinput` ignora el teclado (útil para capturas estáticas).
@@ -159,6 +170,81 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
       hitmarker y aviso de baja, barra de vida del objetivo con estados, y muestra
       recarga/carga/ADS, vida, maná, escudo, hechizo, muro y la tira de 6 hechizos.
 
+11. **Fases de entretenimiento (F0–F5)**: todo procedural en C#, sin assets versionados.
+    - **F0 Audio** (`Audio/`): síntesis a 22.050 Hz mono con `Synth`/`AudioDirector`,
+      categorías Master/Engine/Sfx/Ambience/Ui (volúmenes en `ecds.audio.*`), pool de
+      16 `AudioSource` y `-noaudio`. `AudioDirector.Ensure()` se crea en `Bootstrap`;
+      motor (`EngineAudio`), derrape, impactos y ambiente se alimentan del gameplay.
+      `-audiotest` y `-audiotest -audiowav <ruta.wav>` (analizable con
+      `ffmpeg -i <wav> -filter_complex ebur128=peak=true -f null -`).
+    - **F2 Juice y pausa** (`Combat/HitStop.cs`, `Combat/CombatPopups.cs`,
+      `PauseMenu.cs`): hit-stop global con `Time.unscaledTime` y guarda de intervalo
+      (`HitStop.Request`, ignorado en pruebas automáticas); números flotantes con
+      anillo fijo (`CombatPopups`/`ScoreLabel`); trauma² y FOV kick en `FollowCamera`;
+      `PauseMenu` congela `Time.timeScale=0` + `AudioListener.pause` y se desactiva en
+      pruebas automáticas. `-juicetest` valida el hit-stop y los popups.
+    - **F1 Meta** (`Meta/ProgressStore.cs`, `Meta/ScoreSystem.cs`): récord y totales en
+      `ecds.progress.*`; combo con multiplicador x1..x8 (ventana 3,2 s) y 3 misiones
+      persistentes (`MissionKind`) que suben de nivel al completarse. Hooks en
+      `Damageable`, `ProjectileManager`, `SpellCaster`, `ShieldSystem` y `EarthAbility`.
+      El panel superior derecho de `SliceHud` muestra puntos, récord, combo y misiones.
+      `-scoretest` prueba puntos/combo/misiones y restaura el snapshot; `-resetprogress`
+      borra el progreso.
+    - **F3 Espectáculo** (`SpectacleController.cs`): cámara cine (`V`), slow-mo (`T`,
+      `timeScale=0.35`) y modo foto (`B`). Desactiva `FollowCamera` mientras controla la
+      cámara y restaura cámara, `Time.timeScale` y `AudioListener.pause` al salir.
+      `PauseMenu` ignora Esc si el modo foto está activo (`PhotoClosedFrame`).
+      `-spectacletest` valida estados y pausa; `-cineshow|-slowshow|-photoshow` con
+      `-autocapture` generan capturas de los modos.
+    - **F5 Rendimiento** (`PerfDirector.cs`): presets Rendimiento/Equilibrado/Alta/Ultra
+      (sombras, cascadas, distancia, AA, LOD, reflejos, texturas), límite de FPS
+      (30/60/120/144/sin límite) y escala adaptativa si los FPS bajan de 42 durante
+      1,6 s (la recupera tras 5 s por encima de 57). Persiste en `ecds.perf.*`;
+      `Bootstrap` arranca con `-lowgraphics`/`-highgraphics` y `MainMenuUI` expone los
+      ajustes. No interfiere con capturas ni pruebas automáticas.
+    - **F4 Mundo** (`WorldEvents.cs`): ruta dinámica de checkpoints energéticos sobre la
+      calzada (raycast delante del coche, anillo/pilares procedurales, bonus creciente
+      por cadena de checkpoints persistente en `ProgressStore`), más maniobras
+      detectadas por `ArcadeCarController.IsGrounded()`/`SlipAmount`: tiempo en el aire,
+      vuelta de campana, derrape sostenido y velocidad máxima. Los stunts y checkpoints
+      alimentan `ScoreSystem` y `CombatPopups`; `SliceHud` muestra la fila RUTA debajo
+      del panel de misiones. `-worldtest` valida checkpoint real, siguiente checkpoint,
+      bonus y maniobra, y restaura el snapshot.
+
+## Battle Royale (B0–B5)
+
+Modo **vehicular**: los NPC son vehículos (`TrafficCar`) que hacen lo mismo que el
+jugador (conducir, disparar, usar magia/escudos/muros, recibir daño, morir).
+
+- `game/Assets/Gameplay/BattleRoyale/`: `BattleRoyaleConfig` (bots por defecto 12,
+  perfiles Agresivo/Táctico/Superviviente/Kamikaze, 4 fases de cierre), `BattleRoyaleDirector`
+  (singleton: `SuppressRespawn`, `NotifyBotDestroyed`, `NotifyPlayerDefeated`,
+  final de partida que registra `ecds.br.*` en `ProgressStore`), `BattleZone`
+  (fases y radio), `BattleLoot` (drops al morir un bot), `BotPerception` (muestreo por
+  perfil, objetivo visible, histéresis de reacción), `BotBrain` (control externo vía
+  `CombatRig.externalBotControl/botTarget/botAimPoint/botFireHeld`), `BotRoute` (A* sobre
+  el grafo vial), `BotDriver` (waypoints, anti-atasco), `BotCombat` (hechizo, escudo,
+  muro y recarga vía `BotCastSpell/BotActivateShield/BotPlaceWall/BotReload`) y
+  `BattleRoyaleHud`.
+- En BR se desactivan `WorldEvents` (sin checkpoints) y `CombatRig.SpawnAmbientEnemies`
+  (sin torretas/drones). Los rivales no reaparecen.
+- Flags: `-brmode`, `-brbots N` (2..16, por defecto 12), `-brseed S`. Menú: botón
+  "BATTLE ROYALE" (`Bootstrap.RequestBattleRoyale()`).
+- En `TrafficManager` se añadieron: `Configure(..., battleBotCount)` (sobrecarga con 3
+  argumentos), `IsBattleRoyale`, `GetRoadNodePoints`, `GetRoadGraph`, `SpawnBot`,
+  `AliveVehicles`; `TrySpawnVehicle` en modo BR asigna los componentes de percepción,
+  brain, driver y combate y engancha el control externo del rig del bot.
+- `TrafficCar.SetDriveTarget` fija un punto de calzada como objetivo de conducción.
+- Bases de spawn: `TryFindSpawnPoint` valida que haya superficie de calzada
+  bajo el punto (`TrafficManager.TryGetRoadY`) y usa la Y real de la superficie
+  como posición de spawn (evita spawn flotante, bajo el suelo o sobre edificios);
+  `TrafficCar.SnapToGround()` cada frame eleva la posición Y a la superficie
+  usando `body.position` (compatibilidad con la física).
+- Cada bot/NPC recibe `CarSetup.EnsurePhysics` (Rigidbody + BoxCollider) para
+  colisiones y física correcta.
+- En `TrafficCar.Die` y `VehicleHealth.Die` no hay reaparición en BR; al morir un bot
+  se deja loot (`BattleLoot`) y se notifica al director.
+
 ## Restricciones
 - **Nunca** commitear APK, bundles, texturas, `dump.cs`, DLLs stub ni JSON
   extraídos del juego: material con copyright, uso estrictamente personal.
@@ -167,7 +253,7 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
 - Versión de Unity fija: 6000.0.71f1. Cambiarla rompe la compatibilidad con los bundles.
 - No hacer commit ni push hasta autorización del usuario.
 
-## Estado actual (2026-12-15)
+## Estado actual (2026-12-16)
 - Scene `LA_02_SceneCITY` carga tras parchear `m_TargetPlatform` 13→24.
 - Shaders GLES3 → magenta; solucionado con `ECDSWorldReplacement.shader` + `MaterialFixer`.
 - 46/46 coches del garaje con prefab funcional; pintura y física aplicadas.
@@ -175,14 +261,15 @@ python3 analysis/scene_data_dump.py <bundle> <out.json>
 - Combate implementado y probado: 11 armas de fuego + 6 mágicas, 6 hechizos, 5 escudos,
   6 muros, explosiones, intercepciones, torretas/drones/barriles y HUD.
 - Colisiones de edificios corregidas usando `renderer.localBounds` en static batches.
-- `-combattest`, `-magictest`, `-projectiletest` y `-fxtest` (con `-autoplay`) corren sin
-  excepciones y ~60 fps en i7-9700 + UHD 630; capturas sin píxeles magenta ni shaders
-  no Built-in.
-- Combate pulido: apuntado con ratón + ADS (clic derecho), hechizos dirigidos al cursor,
-  sinergias elementales, visuales de escudos/muros con campo de fuerza hexagonal, ripple
-  por impacto y disolución animada; HUD con mirilla en cursor, hitmarker, barra de vida
-  del objetivo y tira de hechizos con recarga/maná.
-- **Pendiente**: diagnosticar los materiales grandes sin textura (log "sin textura por área").
+- Fases F0–F5 implementadas: audio procedural, juice/pausa, meta-progresión y misiones,
+  espectáculo (cine/slow-mo/foto), rendimiento adaptativo y mundo (ruta de checkpoints y
+  maniobras). Pruebas `-juicetest`, `-scoretest`, `-spectacletest`, `-worldtest`,
+  `-audiotest` OK; `-combattest/-magictest/-projectiletest/-fxtest` sin excepciones
+  (~24–26 fps en este entorno; i7-9700 + UHD 630 ~60 fps).
+- Capturas sin píxeles magenta ni shaders no Built-in; HUD con panel de puntos/misiones
+  y fila de ruta sin solapes.
+- **Pendiente**: diagnóstico de los materiales grandes sin textura (log "sin textura por área");
+  probar pausa (Esc) y modo foto manualmente (no hay xdotool en el entorno).
 
 ## Mejoras de física implementadas (ArcadeCarController.cs)
 - **Transferencia de peso dinámica**: El peso se traslada entre ejes durante aceleración y frenado, afectando la rigidez de fricción de los WheelCollider.
